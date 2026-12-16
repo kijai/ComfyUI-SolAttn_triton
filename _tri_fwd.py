@@ -18,6 +18,7 @@ except Exception:
 from ._autotune_log import (
     AUTOTUNE_EXTRAS as _AUTOTUNE_EXTRAS,
     BV_SAFE_AUTOTUNE as _BV_SAFE_AUTOTUNE,
+    bucket_t as _bucket_t,
     wrap as _wrap_autotune,
 )
 from ._preprocess import prepare
@@ -75,7 +76,7 @@ def _to_blocks(t, block):
         for warps in (4, 8)
         for stages in (1, 2, 3, 4)
     ],
-    key=["T"],
+    key=["T_BUCKET"],
     **_AUTOTUNE_EXTRAS,
 )
 @triton.jit
@@ -93,9 +94,10 @@ def _forward(
     sink_q_start,
     sink_q_end,
     T,
+    T_BUCKET,
+    NT,
     H: tl.constexpr,
     D: tl.constexpr,
-    NT: tl.constexpr,
     BV: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
     GROUP_SIZE: tl.constexpr,
@@ -208,7 +210,7 @@ def _forward(
         triton.Config({"BV": 128, "GROUP_SIZE": 32}, num_warps=4, num_stages=1),
         triton.Config({"BV": 64, "GROUP_SIZE": 64}, num_warps=4, num_stages=1),
     ],
-    key=["T"],
+    key=["T_BUCKET"],
     **_BV_SAFE_AUTOTUNE,
 )
 @triton.jit
@@ -220,14 +222,15 @@ def _forward_ptr(
     sink_q_start,
     sink_q_end,
     T,
+    T_BUCKET,
     TP,    # padded token count: batch stride of o (our own allocation)
     NPAD,  # padded block count: batch stride of kc/vc
     sq_b, sq_t, sq_h,   # q strides (last dim must be contiguous)
     sk_b, sk_t, sk_h,
     sv_b, sv_t, sv_h,
+    NT,
     H: tl.constexpr,
     D: tl.constexpr,
-    NT: tl.constexpr,
     BV: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
     GROUP_SIZE: tl.constexpr,
@@ -385,6 +388,7 @@ def sol_attn(
         tokens = padded = q.shape[1]
     blocks = triton.cdiv(tokens, BLOCK)
     kc, vc, threshold = prepare(q, k, v, scale=scale, tau=tau, tokens=tokens)
+    t_bucket = _bucket_t(tokens)
     output = torch.empty((batch, padded, heads, head_dim),
                          device=v.device, dtype=v.dtype)
     if not use_tma:
@@ -397,14 +401,15 @@ def sol_attn(
             int(sink_q[0]),
             int(sink_q[1]),
             tokens,
+            t_bucket,
             padded,
             kc.shape[1],
             q.stride(0), q.stride(1), q.stride(2),
             k.stride(0), k.stride(1), k.stride(2),
             v.stride(0), v.stride(1), v.stride(2),
+            blocks,
             H=heads,
             D=head_dim,
-            NT=blocks,
             BLOCK_SIZE=BLOCK,
         )
         return output[:, :tokens]
@@ -424,9 +429,10 @@ def sol_attn(
         int(sink_q[0]),
         int(sink_q[1]),
         tokens,
+        t_bucket,
+        blocks,
         heads,
         head_dim,
-        blocks,
         head_dim,
         BLOCK,
         GROUP,

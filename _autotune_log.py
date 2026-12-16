@@ -1,7 +1,8 @@
 """Optional logging of Triton autotune sweeps.
 
-Each new sequence length makes every autotuned kernel benchmark its configs,
-stalling for seconds; without a log line that reads as a mysterious hang.
+Bucketing sequence lengths (T_BUCKET) keeps autotune cache hits across prompts
+that differ by a few text or reference tokens instead of re-benchmarking every
+exact length.
 """
 
 import inspect
@@ -12,6 +13,17 @@ import torch
 import triton
 
 _verbose = False
+
+
+def bucket_t(tokens: int) -> int:
+    """Power-of-2 sequence length bucket for Triton autotune cache keys.
+
+    Packed video-diffusion sequences (e.g. [text | cond | audio | video]) shift
+    by a handful of tokens on every prompt edit; bucketing avoids a full
+    multi-second autotune sweep per prompt while preserving separate configs
+    across major length regimes (1K, 2K, 4K, 8K, 16K, 32K, 64K, ...).
+    """
+    return triton.next_power_of_2(max(int(tokens), 1024))
 
 
 def _l2_sized_flush_buffer():

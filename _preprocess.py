@@ -6,7 +6,11 @@ import torch
 import triton
 import triton.language as tl
 
-from ._autotune_log import AUTOTUNE_EXTRAS as _AUTOTUNE_EXTRAS, wrap as _wrap_autotune
+from ._autotune_log import (
+    AUTOTUNE_EXTRAS as _AUTOTUNE_EXTRAS,
+    bucket_t as _bucket_t,
+    wrap as _wrap_autotune,
+)
 
 
 BLOCK_SIZE = 64
@@ -25,7 +29,7 @@ def tau_vector(tau, heads, device):
         triton.Config({}, num_warps=warps, num_stages=2)
         for warps in (4, 8)
     ],
-    key=["T"],
+    key=["T_BUCKET"],
     **_AUTOTUNE_EXTRAS,
 )
 @triton.jit
@@ -33,9 +37,10 @@ def _reduce_kc_kernel(
     k_ptr,
     kc,
     T,
+    T_BUCKET,
     s_b, s_t, s_h,  # k strides; last dim contiguous
+    N,
     H: tl.constexpr,
-    N: tl.constexpr,
     D: tl.constexpr,
     BLOCK: tl.constexpr,
     TILE_D: tl.constexpr,
@@ -67,7 +72,7 @@ def _reduce_kc_kernel(
         triton.Config({}, num_warps=warps, num_stages=2)
         for warps in (4, 8)
     ],
-    key=["T"],
+    key=["T_BUCKET"],
     **_AUTOTUNE_EXTRAS,
 )
 @triton.jit
@@ -76,9 +81,10 @@ def _reduce_vc_kernel(
     vc,
     vamax,
     T,
+    T_BUCKET,
     s_b, s_t, s_h,
+    N,
     H: tl.constexpr,
-    N: tl.constexpr,
     D: tl.constexpr,
     BLOCK: tl.constexpr,
     TILE_D: tl.constexpr,
@@ -115,7 +121,7 @@ def _reduce_vc_kernel(
 
 @triton.autotune(
     configs=[triton.Config({}, num_warps=4, num_stages=2)],
-    key=["T"],
+    key=["T_BUCKET"],
     **_AUTOTUNE_EXTRAS,
 )
 @triton.jit
@@ -126,9 +132,10 @@ def _diag_threshold_kernel(
     global_threshold,
     softmax_scale,
     T,
+    T_BUCKET,
     s_b, s_t, s_h,
+    N,
     H: tl.constexpr,
-    N: tl.constexpr,
     D: tl.constexpr,
     BLOCK: tl.constexpr,
     TILE_D: tl.constexpr,
@@ -189,14 +196,16 @@ def _reduce_kv(
         dtype=torch.bfloat16,
     )
     vc = torch.zeros_like(kc)
+    t_bucket = _bucket_t(tokens)
     grid = (triton.cdiv(head_dim, tile_d), blocks, batch * heads)
     _reduce_kc_kernel[grid](
         k,
         kc,
         tokens,
+        t_bucket,
         k.stride(0), k.stride(1), k.stride(2),
-        heads,
         blocks,
+        heads,
         head_dim,
         BLOCK_SIZE,
         tile_d,
@@ -210,9 +219,10 @@ def _reduce_kv(
         vc,
         amax_partial if v_absmax else vc,
         tokens,
+        t_bucket,
         v.stride(0), v.stride(1), v.stride(2),
-        heads,
         blocks,
+        heads,
         head_dim,
         BLOCK_SIZE,
         tile_d,
@@ -254,9 +264,10 @@ def _compute_diag_threshold(
         global_threshold,
         scale,
         tokens,
+        _bucket_t(tokens),
         q.stride(0), q.stride(1), q.stride(2),
-        heads,
         blocks,
+        heads,
         head_dim,
         BLOCK_SIZE,
         tile_d,
