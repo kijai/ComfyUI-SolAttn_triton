@@ -20,8 +20,8 @@ def _q_quant_threshold_kernel(
     T,
     TP,  # padded token count: the batch stride of qi/qs (T is only the mask bound)
     s_b, s_t, s_h,  # q strides (last dim contiguous)
+    N,
     H: tl.constexpr,
-    N: tl.constexpr,
     D: tl.constexpr,
     BLOCK: tl.constexpr,
     tau_ptr,
@@ -91,7 +91,7 @@ def fused_preprocess(q, k, v, *, tau, scale, tokens=None, int8_pv=True):
     threshold = torch.empty((B, N, H), device=q.device, dtype=torch.float32)
     _q_quant_threshold_kernel[(N, B * H)](
         q, kc_var, qi, qs, threshold, scale, T, padded,
-        q.stride(0), q.stride(1), q.stride(2), H, N, D, BLOCK_SIZE,
+        q.stride(0), q.stride(1), q.stride(2), N, H, D, BLOCK_SIZE,
         tau_vector(tau, H, q.device),
         num_warps=4,
     )
